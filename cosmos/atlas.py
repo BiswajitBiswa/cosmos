@@ -87,6 +87,8 @@ def parse_yaml_subset(text: str) -> Any:
             if ind < indent:
                 break
             s = raw.strip()
+            if isinstance(items, list) and not s.startswith("- "):
+                break                                   # a sequence ends at the first line that is not an item
             if s.startswith("- "):
                 if items is None:
                     items = []
@@ -109,7 +111,9 @@ def parse_yaml_subset(text: str) -> Any:
             k, _, v = s.partition(":")
             v = v.strip()
             if v == "":
-                sub, j = parse_block(i + 1, ind + 1)
+                nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                same_indent_list = nxt.strip().startswith("- ") and len(nxt) - len(nxt.lstrip(" ")) == ind
+                sub, j = parse_block(i + 1, ind if same_indent_list else ind + 1)   # compose writes "ports:" then "- …" at the key's indent
                 items[k.strip()] = sub if sub is not None else {}
                 i = j
             else:
@@ -490,6 +494,8 @@ def deep_due(cfg: Config) -> bool:
     import os
     if not cfg.get("atlas.deep", True) or os.environ.get("COSMOS_NO_BACKGROUND"):
         return False
+    if os.environ.get("COSMOS_LLM_PROVIDER") == "none" or cfg.get("llm.provider") == "none":
+        return False                                       # the model is switched off: the deep pass uses it too
     st = deep_status(cfg)
     if st.get("pid") and _alive(int(st["pid"])):
         return False
