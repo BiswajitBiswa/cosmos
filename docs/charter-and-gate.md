@@ -41,12 +41,22 @@ The agent removes the unused and redundant code it finds in what it touched, com
 
 ## Gates a repository opts into
 
-Three gates are off until `.cosmos/config.json` turns them on. They name no product: the team, or a tool that manages
-the repository, writes the rules.
+One switch at the top of `.cosmos/config.json` decides how much cosmos does in a repository:
+
+| `mode` | what runs |
+|---|---|
+| `"memory"` | capture, recall and briefings only. Nothing holds a turn, refuses a command or runs a test, the Gate's checklist included. |
+| `"warn"` (the default) | everything 0.1.7 did, the Gate's checklist included, plus the command policy and lane tests the repository configures. |
+| `"enforce"` | warn, and each prompt is refused while the repository's checks fail. |
+
+A repository without the key is in `"warn"`, so an upgrade never refuses anyone. Each gate can also be switched off on
+its own: `gates.checks`, `gates.policy` and `gates.lanes` (each `true` by default), and `gate.enabled` for the checklist.
+The rules name no product: the team, or a tool that manages the repository, writes them.
 
 ```json
 {
-  "gates": {"mode": "enforce", "require": [{"path": "docs/qa/QA_PROTOCOL.md", "fix": "add the QA protocol"}]},
+  "mode": "enforce",
+  "gates": {"require": [{"path": "docs/qa/QA_PROTOCOL.md", "fix": "add the QA protocol"}]},
   "policy": {
     "block": [{"pattern": "(?i)\\b(psql|mysql)\\b|alembic upgrade", "reason": "no database clients from an agent"}],
     "protected_branches": ["main", "release/*"],
@@ -56,7 +66,7 @@ the repository, writes the rules.
 }
 ```
 
-**Enforce mode** (`gates.mode`, `"warn"` by default). In `"enforce"`, each prompt is refused while the repository's
+**Enforce mode** (`"mode": "enforce"`). Each prompt is refused while the repository's
 checks fail: the Charter or the wrapper is missing, no cosmos hooks are installed, hooks are from an older cosmos, the
 ledger cannot be read, or a `gates.require` path is missing. The refusal names each problem with the exact command that
 fixes it. A session start cannot be refused, so it opens with the same list. If cosmos's own hook fails in this mode,

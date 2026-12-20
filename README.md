@@ -139,7 +139,7 @@ git clone <repo> && claude
 | | |
 |---|---|
 | **what** | A check that runs when the AI says it is done. If the turn changed code but ran no tests, gave no `file:line` references, or ignored an open finding on a file it touched, the AI is handed the exact list and keeps going. |
-| **you do** | Nothing. Tune the rules in the Charter if you want. A repository can turn on its own gates in `.cosmos/config.json`: enforce mode (prompts wait while its checks fail, with the exact fix), a command policy that refuses Bash commands and pushes to protected branches with a reason, and test commands per lane that the Gate runs itself ([how](https://github.com/BiswajitBiswa/cosmos/blob/main/docs/charter-and-gate.md#gates-a-repository-opts-into)). |
+| **you do** | Nothing. Tune the rules in the Charter if you want. A repository can turn on its own gates in `.cosmos/config.json`, or set `"mode": "memory"` to have cosmos only remember and brief: enforce mode (prompts wait while its checks fail, with the exact fix), a command policy that refuses Bash commands and pushes to protected branches with a reason, and test commands per lane that the Gate runs itself ([how](https://github.com/BiswajitBiswa/cosmos/blob/main/docs/charter-and-gate.md#gates-a-repository-opts-into)). |
 | **you get** | “Did you test? Point precisely. Review your own change.” stops being something a person says on every call, and the agent writes down what it learned while it still has the full context. Proportional: a change under 400 characters in one file is held only for its `file:line` and open flares. A turn is held at most once; documentation edits are never held. Bugs found are filed as flares without asking. |
 | **command** | `cosmos gate` · `cosmos gate --transcript FILE` |
 

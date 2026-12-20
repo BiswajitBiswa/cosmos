@@ -36,8 +36,9 @@ def evaluate(cfg: Config, event: Dict[str, Any]) -> Dict[str, Any]:
     """Returns {"block": bool, "reasons": [...], "edited": [...], "findings": [...]}."""
     gc = gate_config(cfg)
     result = {"block": False, "reasons": [], "edited": [], "findings": []}
-    if not gc.get("enabled", True) or event.get("stop_hook_active"):
-        return result
+    from .gates import mode
+    if not gc.get("enabled", True) or event.get("stop_hook_active") or mode(cfg) == "memory":
+        return result                                  # memory mode: cosmos remembers and briefs, it never holds a turn
     tp = event.get("transcript_path")
     if not tp or not Path(tp).exists():
         return result

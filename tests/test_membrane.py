@@ -3187,7 +3187,7 @@ class TestGates(unittest.TestCase):
 
     def test_enforce_refuses_prompts_while_checks_fail_and_says_how_to_fix(self):
         with Repo() as r:
-            self._config(r, gates={"mode": "enforce"})
+            self._config(r, mode="enforce")
             code, _, err = self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
             self.assertEqual(code, 2)
             self.assertIn("Fix: `python3 .cosmos/cosmosw", err)
@@ -3200,7 +3200,7 @@ class TestGates(unittest.TestCase):
             del os.environ["COSMOS_SKIP_CHECK"]
             self._healthy(r)
             self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 0, "healthy: prompts pass")
-            self._config(r, gates={"mode": "warn"})
+            self._config(r, mode="warn")
             (r.cfg.paths.cosmos / "charter.md").unlink()
             self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 0, "warn never refuses")
 
@@ -3208,12 +3208,12 @@ class TestGates(unittest.TestCase):
         from unittest import mock
         with Repo() as r:
             self._healthy(r)
-            self._config(r, gates={"mode": "enforce"})
+            self._config(r, mode="enforce")
             with mock.patch("cosmos.hooks.prompt_context", side_effect=RuntimeError("boom")):
                 code, _, err = self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
                 self.assertEqual(code, 2)
                 self.assertIn("RuntimeError: boom", err)
-                self._config(r, gates={"mode": "warn"})
+                self._config(r, mode="warn")
                 self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 0)
 
     def test_the_command_policy_refuses_with_its_reason(self):
@@ -3260,6 +3260,31 @@ class TestGates(unittest.TestCase):
             self.assertEqual([n.split(":")[0] for n in notes], ["lane a", "lane b", "lane c", "lane d"])
             self.assertIn("passed", notes[3])
 
+    def test_memory_mode_only_remembers_and_each_gate_switches_off_on_its_own(self):
+        from cosmos.gate import evaluate
+        from cosmos.gates import check_command, enforcing, run_lane_tests
+        with Repo() as r:
+            rules = {"policy": {"block": [{"pattern": "psql", "reason": "no db"}]},
+                     "lanes": [{"name": "api", "paths": ["apps/**"], "test": "exit 3"}]}
+            self._config(r, **rules)
+            self.assertEqual((check_command(r.cfg, "psql"), len(run_lane_tests(r.cfg, ["apps/x.py"])[0])), ("no db", 1),
+                             "no mode key: warn, so an upgrade keeps the configured gates and never refuses a prompt")
+            self.assertFalse(enforcing(r.cfg))
+            self._config(r, mode="memory")
+            (r.root / "apps").mkdir(); (r.root / "apps" / "x.py").write_text("x = 1\n")
+            t = r.transcript("s.jsonl", [_user("fix", sid="g"), _asst("done", files=[str(r.root / "apps/x.py")], sid="g")])
+            self.assertFalse(evaluate(r.cfg, {"transcript_path": str(t), "session_id": "g"})["block"], "memory: not even the checklist holds")
+            self.assertIsNone(check_command(r.cfg, "psql"))
+            self.assertEqual(run_lane_tests(r.cfg, ["apps/x.py"]), ([], []))
+            self._config(r, mode="enforce")
+            self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 2)
+            self._config(r, mode="enforce", gates={"checks": False, "policy": False, "lanes": False})
+            self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 0)
+            self.assertIsNone(check_command(r.cfg, "psql"))
+            self.assertEqual(run_lane_tests(r.cfg, ["apps/x.py"]), ([], []))
+            self._config(r, mode="nonsense", gates={})
+            self.assertIsNotNone(check_command(r.cfg, "psql"), "an unknown mode is read as warn")
+
     def test_older_hook_entries_gain_the_bash_matcher_and_the_longer_stop(self):
         from cosmos.hooks import STOP_TIMEOUT
         with tempfile.TemporaryDirectory() as d:
@@ -3300,7 +3325,7 @@ class TestGates(unittest.TestCase):
         hook = ROOT / "plugin" / "bin" / "cosmos-hook"
         with Repo() as r, tempfile.TemporaryDirectory() as home:
             write_wrapper(r.cfg.paths.cosmos)
-            self._config(r, gates={"mode": "enforce"})
+            self._config(r, mode="enforce")
             env = {**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": str(r.root), "PYTHONPATH": str(ROOT), "COSMOS_USER_SETTINGS": str(Path(home) / "s.json")}
             env.pop("COSMOS_SKIP_CHECK", None)
             p = subprocess.run([sys.executable, str(hook)], input=json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": str(r.root), "prompt": "hi"}),

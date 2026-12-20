@@ -131,7 +131,7 @@ Every hook exits 0 on any error; errors go to
 `.cosmos/state/hook.log`; nothing is sent anywhere. `COSMOS_HOOKS_OFF=1` turns every hook into a no-op for one
 process; cosmos sets it on its own headless runs (the Atlas deep pass and lane tests) so they neither capture nor gate
 themselves. Two holds are deliberate: the Gate's exit 2 at Stop, and, only in a repository that sets
-`gates.mode` to `enforce`, a refused prompt while its checks fail or its hook breaks (`COSMOS_SKIP_CHECK=1` to work
+`"mode": "enforce"`, a refused prompt while its checks fail or its hook breaks (`COSMOS_SKIP_CHECK=1` to work
 offline). A repository's command policy refuses a single Bash command with its reason; the session goes on. See
 [the opt-in gates](charter-and-gate.md#gates-a-repository-opts-into).
 

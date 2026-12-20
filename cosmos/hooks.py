@@ -1,7 +1,7 @@
 """Claude Code hook handler. Reads the event JSON on stdin and never fails the developer's session by default.
 
 It holds the turn in two cases only: the Gate at Stop (a checklist the agent then works through), and, in a
-repository that opts into gates.mode = "enforce", a prompt while that repository's checks fail (with the exact fix and
+repository whose config sets "mode": "enforce", a prompt while that repository's checks fail (with the exact fix and
 COSMOS_SKIP_CHECK=1 to work offline). A repository's command policy refuses single Bash commands with a reason."""
 from __future__ import annotations
 

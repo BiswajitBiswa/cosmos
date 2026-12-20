@@ -3,8 +3,12 @@
 Nothing here is on by default and nothing names a product: the rules live in each repository's config, written by
 the team (or by a tool that manages the repository). cosmos's own hooks call these functions.
 
-- gates.mode "warn" (default) | "enforce". In enforce, a failed health check blocks each prompt with the exact fix
-  line until it is fixed; COSMOS_SKIP_CHECK=1 lets a person work offline or while fixing it.
+- mode (top level) "memory" | "warn" (default) | "enforce". memory: capture, recall and briefings only; nothing holds
+  a turn, refuses a command or runs a test, the Gate's checklist included. warn: 0.1.7's behaviour (the Gate's
+  checklist) plus the policy and lane tests the repository configures. enforce: warn, and each prompt is refused while
+  the repository's checks fail, with the exact fix; COSMOS_SKIP_CHECK=1 lets a person work offline or while fixing it.
+  A repository without the key is in warn, so an upgrade never refuses anyone.
+- gates.checks / gates.policy / gates.lanes (default true) turn a single gate off; gate.enabled turns off the checklist.
 - policy: Bash commands matched against policy.block [{pattern, reason}] and pushes to policy.protected_branches are
   denied with the reason; policy.allow_when ({"env": [...], "file": [...]}) switches the policy off for a run.
 - lanes: [{name, paths, test, timeout}]. The Stop Gate runs the test command of each lane whose files changed in the
@@ -29,9 +33,22 @@ SKIP_EXITS = (5, 127)
 TAIL_LINES = 25
 
 
+MODES = ("memory", "warn", "enforce")
+
+
+def mode(cfg: Config) -> str:
+    m = str(cfg.get("mode", "warn") or "warn").lower()
+    return m if m in MODES else "warn"
+
+
+def gate_on(cfg: Config, name: str) -> bool:
+    """A single gate (checks, policy, lanes) is on: not memory mode, and not switched off on its own."""
+    return mode(cfg) != "memory" and cfg.get(f"gates.{name}", True) is not False
+
+
 # ---------------------------------------------------------------- 1. blocking mode
 def enforcing(cfg: Config) -> bool:
-    return str(cfg.get("gates.mode", "warn")).lower() == "enforce" and not _truthy(os.environ.get(SKIP_ENV))
+    return mode(cfg) == "enforce" and gate_on(cfg, "checks") and not _truthy(os.environ.get(SKIP_ENV))
 
 
 def health(cfg: Config) -> List[Tuple[str, str]]:
@@ -64,14 +81,14 @@ def health(cfg: Config) -> List[Tuple[str, str]]:
 
 
 def block_message(cfg: Config, problems: List[Tuple[str, str]]) -> str:
-    lines = [f"cosm◎s · this repository enforces its checks (gates.mode = enforce in .cosmos/config.json), and they failed:"]
+    lines = ["cosm◎s · this repository enforces its checks (\"mode\": \"enforce\" in .cosmos/config.json), and they failed:"]
     lines += [f"- {p}. Fix: `{f}`" for p, f in problems]
     lines.append(f"Then send the prompt again. To work offline or while fixing it, start Claude with {SKIP_ENV}=1.")
     return "\n".join(lines)
 
 
 def crash_message(err: str) -> str:
-    return ("cosm◎s · this repository enforces its checks (gates.mode = enforce), and cosmos's hook failed: " + err[:300]
+    return ("cosm◎s · this repository enforces its checks (\"mode\": \"enforce\"), and cosmos's hook failed: " + err[:300]
             + f"\nFix: run `python3 .cosmos/cosmosw doctor`. To work offline or while fixing it, start Claude with {SKIP_ENV}=1.")
 
 
@@ -79,7 +96,7 @@ def crash_message(err: str) -> str:
 def check_command(cfg: Config, command: str) -> Optional[str]:
     """The reason a Bash command is refused under this repository's policy, or None."""
     policy = cfg.get("policy", {}) or {}
-    if not command or not policy or _allowed_now(cfg, policy.get("allow_when") or {}):
+    if not command or not policy or not gate_on(cfg, "policy") or _allowed_now(cfg, policy.get("allow_when") or {}):
         return None
     for rule in policy.get("block", []) or []:
         pat = rule.get("pattern") if isinstance(rule, dict) else None
@@ -138,6 +155,8 @@ def _allowed_now(cfg: Config, allow: Dict) -> bool:
 # ---------------------------------------------------------------- 3. lane test commands
 def lanes_touched(cfg: Config, files: List[str]) -> List[Dict]:
     out = []
+    if not gate_on(cfg, "lanes"):
+        return out
     for lane in cfg.get("lanes", []) or []:
         if not isinstance(lane, dict) or not lane.get("test"):
             continue
