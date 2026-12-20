@@ -139,7 +139,7 @@ git clone <repo> && claude
 | | |
 |---|---|
 | **what** | A check that runs when the AI says it is done. If the turn changed code but ran no tests, gave no `file:line` references, or ignored an open finding on a file it touched, the AI is handed the exact list and keeps going. |
-| **you do** | Nothing. Tune the rules in the Charter if you want. |
+| **you do** | Nothing. Tune the rules in the Charter if you want. A repository can turn on its own gates in `.cosmos/config.json`: enforce mode (prompts wait while its checks fail, with the exact fix), a command policy that refuses Bash commands and pushes to protected branches with a reason, and test commands per lane that the Gate runs itself ([how](https://github.com/BiswajitBiswa/cosmos/blob/main/docs/charter-and-gate.md#gates-a-repository-opts-into)). |
 | **you get** | “Did you test? Point precisely. Review your own change.” stops being something a person says on every call, and the agent writes down what it learned while it still has the full context. Proportional: a change under 400 characters in one file is held only for its `file:line` and open flares. A turn is held at most once; documentation edits are never held. Bugs found are filed as flares without asking. |
 | **command** | `cosmos gate` · `cosmos gate --transcript FILE` |
 
@@ -189,7 +189,7 @@ git clone <repo> && claude
 | **Control room** | `cosmos ui`: overview, ledger, lanes, atlas, charter, horizon, flares, dreams, verdicts, activity, docs. Localhost only; picks a free port. It keeps cosmos's near-black and gold over a slowly drifting night-storm sky seen through glass panels (every text colour measured at 4.5:1 or better over the brightest cloud); `ui.background` in `.cosmos/config.json` swaps the sky for your own image or video, served only from your machine. Buttons, fields and chips share one size and focus ring, and every page fits a phone. The sidebar folds to an icon rail (the arrow at its top right; remembered per browser; always the rail on a phone). A fact or flare opens in a dialog above the page. Status changes ask in the console's own dialog — Cancel, Escape or a click outside changes nothing, and Withdraw / Won't fix need a reason. Long lists page in the browser (50 facts, 10 rules, 30 flares per column) and long texts fold to three lines, so a ledger of thousands needs no server; `cosmos ui --static` is the same page as one file. **⬇ Excel** (or `cosmos export`) downloads flares, facts, rules, lanes, endpoints and playbooks as one workbook. |
 | **The model** | Uses your existing Claude Code login by default (`claude -p`), or `ANTHROPIC_API_KEY`, or any OpenAI-compatible endpoint. `COSMOS_LLM_PROVIDER=none` runs heuristics only, and says so. |
 | **Privacy first** | API keys, tokens, passwords, private keys and credentials in URLs are redacted before anything is written. Sensitive folders can be excluded. Transcripts are read, never stored. |
-| **Never in the way** | Hooks finish in milliseconds and exit clean. The Gate is the one deliberate hold, and it explains itself. |
+| **Never in the way** | Hooks finish in milliseconds and exit clean. The Gate is the one deliberate hold, and it explains itself, unless a repository turns on its own gates: enforce mode, a command policy, lane tests. |
 
 ## Every agent · one point of contact
 
@@ -304,7 +304,7 @@ Transcripts live in `~/.claude/projects/<repo path, slashes → dashes>/` (Claud
 |---|---|
 | Nothing to run. No database, no server, no account, and no API key: the model is your existing Claude Code login. | Hooks do not extract anything themselves: they mark the session range and write the journal, and the model reads the conversation at dream time. Reading costs model calls (about one per 9k characters of session), so a busy team's dream takes minutes, in the background. With no model available for three days, the old heuristics keep what they can, and the dream says so. |
 | Zero effort for developers after the first setup; the second person just clones. | The Atlas reads manifests and specs, not a code graph: no call chains, no dependency analysis inside the code. |
-| One place for rules, facts and structure, inspectable as plain files, diffs and Obsidian notes. | The Gate checks that tests *ran*, not that they were the right tests or that they passed. |
+| One place for rules, facts and structure, inspectable as plain files, diffs and Obsidian notes. | The Gate checks that tests *ran*, not that they were the right tests or that they passed, unless the repository configures lane tests, which the Gate runs itself. |
 | Wrong facts cannot hide: evidence and age on every one. Stale diagrams cannot hide: drift is reported. | Capture and Gate hooks exist for Claude Code only; Codex and Gemini are read from their logs; other agents write through MCP. |
 | The review checklist stops being a person's job. | Memory is per repository; cross-repo recall inside the hooks does not exist yet. |
 | Privacy by construction: local-first, secrets redacted, transcripts never stored. | Verdicts are trust-based; the audit trail is git history, not roles. No Jira integration. |

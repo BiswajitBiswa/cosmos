@@ -28,7 +28,9 @@ entry is what makes every worktree and every repository covered, including sessi
   watcher if none runs.
 - **UserPromptSubmit** → facts ranked against the prompt (BM25 × confidence × importance × recency). A session that
   never got the briefing, because cosmos arrived after it started, gets it with this prompt, once.
-- **PreToolUse** (edits only) → what the team knows about the code about to change: open flares and explicit rules
+- **PreToolUse** (Bash) → the repository's command policy, when `.cosmos/config.json` has one: a matching command or a
+  push to a protected branch is refused with its reason.
+- **PreToolUse** (edits) → what the team knows about the code about to change: open flares and explicit rules
   anchored to the file or to a folder that contains it (`frontend/src/`), then the facts that match the edit itself (the
   text it replaces and writes). Each fact once per session, so a later edit elsewhere in the file brings what is relevant there.
 - **Stop** → the Gate (see [charter and gate](charter-and-gate.md)); exit 2 holds the turn once with the exact list.
@@ -125,9 +127,13 @@ running, hooks quiet while a session is active, dreams in a loop, flares naming 
 
 ## Guarantees
 
-Every hook exits 0 on any error (the Gate's deliberate 2 is the only other code); errors go to
+Every hook exits 0 on any error; errors go to
 `.cosmos/state/hook.log`; nothing is sent anywhere. `COSMOS_HOOKS_OFF=1` turns every hook into a no-op for one
-process; cosmos sets it on its own headless runs (the Atlas deep pass) so they neither capture nor gate themselves.
+process; cosmos sets it on its own headless runs (the Atlas deep pass and lane tests) so they neither capture nor gate
+themselves. Two holds are deliberate: the Gate's exit 2 at Stop, and, only in a repository that sets
+`gates.mode` to `enforce`, a refused prompt while its checks fail or its hook breaks (`COSMOS_SKIP_CHECK=1` to work
+offline). A repository's command policy refuses a single Bash command with its reason; the session goes on. See
+[the opt-in gates](charter-and-gate.md#gates-a-repository-opts-into).
 
 ## Where hooks do not run
 

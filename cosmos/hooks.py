@@ -1,4 +1,8 @@
-"""Claude Code hook handler. Reads the event JSON on stdin, never blocks, never fails the developer."""
+"""Claude Code hook handler. Reads the event JSON on stdin and never fails the developer's session by default.
+
+It holds the turn in two cases only: the Gate at Stop (a checklist the agent then works through), and, in a
+repository that opts into gates.mode = "enforce", a prompt while that repository's checks fail (with the exact fix and
+COSMOS_SKIP_CHECK=1 to work offline). A repository's command policy refuses single Bash commands with a reason."""
 from __future__ import annotations
 
 import hashlib
@@ -536,6 +540,7 @@ def handle(stdin_text: str) -> int:
         event = json.loads(stdin_text) if stdin_text.strip() else {}
     except Exception:
         return 0
+    enforce = False
     try:
         import os
         parent = bool(os.environ.get("COSMOS_PARENT_SESSION"))   # opened in a folder above this repository (cosmosw chdir'd here)
@@ -546,6 +551,25 @@ def handle(stdin_text: str) -> int:
         name = event.get("hook_event_name", "")
         if parent and _linked_worktree(cfg.paths.root):
             return 0                                   # the main checkout answers for the repository and all its worktrees
+        from .gates import block_message, check_command, enforcing, health
+        enforce = enforcing(cfg)
+        if name == "PreToolUse" and event.get("tool_name") == "Bash":
+            why = check_command(cfg, str((event.get("tool_input") or {}).get("command", "")))
+            if why:
+                _log(cfg, f"policy refused a command: {why}")
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                         "permissionDecisionReason": f"cosm◎s · {why}"}}, ensure_ascii=False))
+            return 0
+        if enforce and name in ("SessionStart", "UserPromptSubmit"):
+            problems = health(cfg)
+            if problems:
+                msg = block_message(cfg, problems)
+                _log(cfg, f"{name}: enforce, {len(problems)} check(s) failed")
+                if name == "UserPromptSubmit":
+                    print(msg, file=sys.stderr)
+                    return 2                           # enforce: the prompt waits until the repository is healthy
+                _say(cfg, name, msg)                   # a session start cannot be refused; its first prompt will be
+                return 0
         if parent and name in ("SessionStart", "UserPromptSubmit"):
             return _parent_session(cfg, event, name)
         if name == "SessionStart":
@@ -594,21 +618,30 @@ def handle(stdin_text: str) -> int:
             if name == "Stop":
                 from .gate import evaluate, message
                 res = evaluate(cfg, event)
+                for note in res.get("lane_notes") or []:
+                    _log(cfg, note)
                 if res["block"]:
                     _log(cfg, f"Gate held the turn: {len(res['reasons'])-1} issue(s) on {len(res['edited'])} file(s)")
                     print(message(res), file=sys.stderr)
-                    return 2   # the one deliberate block: Claude continues with the checklist
+                    return 2   # the Gate's hold: Claude continues with the checklist
         return 0
-    except Exception:
+    except Exception as e:
         try:
             cfg = load_config()
             _log(cfg, "hook error: " + traceback.format_exc().replace("\n", " | "))
         except Exception:
             pass
+        if enforce and event.get("hook_event_name") == "UserPromptSubmit":
+            from .gates import crash_message
+            print(crash_message(f"{type(e).__name__}: {e}"), file=sys.stderr)
+            return 2                                   # enforce fails closed: a broken cosmos is fixed, not worked around
         return 0   # never break the developer's session
 
 
 from .wrapper import HOOK_CMD as HOOK_COMMAND
+
+
+STOP_TIMEOUT = 600   # seconds: the Stop hook may run a lane's tests (lanes[].timeout, 120 s by default)
 
 
 def hook_entries(command: str = HOOK_COMMAND) -> Dict[str, Any]:
@@ -616,8 +649,8 @@ def hook_entries(command: str = HOOK_COMMAND) -> Dict[str, Any]:
     return {
         "SessionStart": [{"hooks": h(10)}],
         "UserPromptSubmit": [{"hooks": h(10)}],
-        "PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": h(10)}],
-        "Stop": [{"hooks": h(20)}],
+        "PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": h(10)}],
+        "Stop": [{"hooks": h(STOP_TIMEOUT)}],
         "PreCompact": [{"hooks": h(20)}],
         "SessionEnd": [{"hooks": h(20)}],
     }
@@ -642,12 +675,19 @@ def install_hooks(settings_path: Path, command: str = HOOK_COMMAND) -> bool:
         if not ours:
             existing.extend(entries)
             changed = True
-        else:   # migrate an older cosmos command in place (e.g. the relative-path one); never downgrade a newer one
+        else:   # migrate an older cosmos entry in place: command, matcher and timeout; never downgrade a newer one
+            want = entries[0]
             for e in ours:
                 for h in e.get("hooks", []):
-                    if "cosmos" in h.get("command", "") and h["command"] != command and hook_generation(h["command"]) <= hook_generation(command):
-                        h["command"] = command
-                        changed = True
+                    if "cosmos" not in h.get("command", "") or hook_generation(h["command"]) > hook_generation(command):
+                        continue
+                    for k, v in want["hooks"][0].items():
+                        if h.get(k) != v:
+                            h[k] = v
+                            changed = True
+                if "matcher" in want and e.get("matcher") != want["matcher"]:
+                    e["matcher"] = want["matcher"]
+                    changed = True
     if changed:
         settings_path.parent.mkdir(parents=True, exist_ok=True)
         settings_path.write_text(json.dumps(settings, indent=2) + "\n")

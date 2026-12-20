@@ -65,6 +65,9 @@ def evaluate(cfg: Config, event: Dict[str, Any]) -> Dict[str, Any]:
     commands = [c for t in turn for c in t.commands]
     if gc.get("security", True):
         result["reasons"] += _security_reasons(root, touched, commands)
+    from .gates import run_lane_tests
+    lane_reasons, result["lane_notes"] = run_lane_tests(cfg, [f for f in touched if not f.startswith(".cosmos/")])
+    result["reasons"] += lane_reasons
     if not edited:
         if result["reasons"]:
             result["block"] = True

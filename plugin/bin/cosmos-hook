@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""The cosmos plugin's hook for Claude Code: every session on the machine gets cosmos, not only repositories whose
+settings carry its hooks.
+
+Claude Code runs it for each event with the event on stdin. It finds the repository that has .cosmos/ (the folder or
+one above it; a folder holding several repositories answers for each of them) and hands the event to that
+repository's own committed cosmos (.cosmos/cosmosw hook), so the repository's version, rules and gates apply. Its exit
+code is passed through: the Gate's hold, a refused command and, in a repository that enforces its checks, a refused
+prompt all reach Claude Code unchanged.
+
+Where cosmos hooks are already installed in settings (the user's ~/.claude/settings.json or the project's
+.claude/settings.json), those run and this one steps aside, so no event is handled twice.
+
+Outside any repository with cosmos, ~/.config/cosmos/machine.json decides: {"outside_repo": "note"} (the default)
+prints one line at session start, "silent" prints nothing, "block" refuses prompts with the fix
+(COSMOS_SKIP_CHECK=1 to work anyway)."""
+import glob
+import json
+import os
+import subprocess
+import sys
+
+MACHINE = os.path.join(os.path.expanduser("~"), ".config", "cosmos", "machine.json")
+
+
+def repositories(cwd):
+    """(repositories, opened above them): the repository holding cwd, else those one level below it."""
+    p = os.path.abspath(cwd)
+    while True:
+        if os.path.isfile(os.path.join(p, ".cosmos", "cosmosw")):
+            return [p], False
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    kids = sorted(glob.glob(os.path.join(os.path.abspath(cwd), "*", ".cosmos", "cosmosw")))
+    return [os.path.dirname(os.path.dirname(k)) for k in kids], True
+
+
+def settings_hooks_installed(cwd, repos):
+    """cosmos hooks already in a settings file Claude Code reads for this session: they handle the event."""
+    paths = [os.path.join(os.path.expanduser("~"), ".claude", "settings.json")]
+    for base in [cwd] + list(repos):
+        paths += [os.path.join(base, ".claude", "settings.json"), os.path.join(base, ".claude", "settings.local.json")]
+    for p in paths:
+        try:
+            with open(p) as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if "cosmosw" in text and "hook" in text:
+            return True
+    return False
+
+
+def machine_rule():
+    try:
+        with open(MACHINE) as fh:
+            return str(json.load(fh).get("outside_repo", "note")).lower()
+    except (OSError, ValueError, AttributeError):
+        return "note"
+
+
+def outside_repo(event):
+    rule, name = machine_rule(), event.get("hook_event_name", "")
+    if rule == "block" and name == "UserPromptSubmit" and os.environ.get("COSMOS_SKIP_CHECK") in (None, "", "0"):
+        sys.stderr.write("cosm◎s · this machine requires cosmos in every repository (outside_repo = block in "
+                         f"{MACHINE}), and this folder has none. Fix: `python3 -m cosmos init` in the repository. "
+                         "To work anyway, start Claude with COSMOS_SKIP_CHECK=1.\n")
+        return 2
+    if rule in ("note", "block") and name == "SessionStart":
+        print(json.dumps({"systemMessage": "cosm◎s · this folder has no cosmos: `python3 -m cosmos init` sets it up."}))
+    return 0
+
+
+def dispatch(repo, raw, parent):
+    env = dict(os.environ, COSMOS_VIA_PLUGIN="1", CLAUDE_PROJECT_DIR=repo)
+    if parent:
+        env["COSMOS_PARENT_SESSION"] = "1"
+    r = subprocess.run([sys.executable, os.path.join(repo, ".cosmos", "cosmosw"), "hook"], input=raw, cwd=repo, env=env,
+                       capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    return r.returncode
+
+
+def main():
+    raw = sys.stdin.read()
+    try:
+        event = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        return 0
+    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or os.getcwd()
+    repos, parent = repositories(cwd)
+    if settings_hooks_installed(cwd, repos):
+        return 0
+    if not repos:
+        return outside_repo(event)
+    codes = [dispatch(r, raw, parent) for r in repos]
+    return 2 if 2 in codes else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

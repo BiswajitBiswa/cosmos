@@ -17,7 +17,7 @@ The Gate runs on Claude Code's **Stop** event. It looks at the current turn only
 | findings addressed | an open finding anchors to an edited file and its id is not mentioned | address or explicitly defer each finding |
 | self-review | any of the above | re-read the diff against the Charter, then stop |
 
-When something is missing the hook exits **2** with that list; Claude continues, does the work, and stops again. `stop_hook_active` is honoured, so a turn is held at most once — no loops. Documentation-only edits are never gated. Everything else in cosmos still exits 0.
+When something is missing the hook exits **2** with that list; Claude continues, does the work, and stops again. `stop_hook_active` is honoured, so a turn is held at most once — no loops. Documentation-only edits are never gated. Apart from a repository's own gates (below), everything else in cosmos exits 0.
 
 Configuration lives in the charter frontmatter (`gate: {...}`) or `.cosmos/config.json → gate`: `enabled`, `require_tests`, `require_refs`, `test_patterns`, `code_globs`, `skip_globs`. `cosmos gate` shows the effective rules; `cosmos gate --transcript FILE` dry-runs it on a saved session.
 
@@ -38,6 +38,42 @@ Every repository gets four checks by default, from the Charter template: a vultu
 
 The agent removes the unused and redundant code it finds in what it touched, compacts duplicated logic, and names false positives
 (framework entry points, routes, fixtures) instead of deleting them.
+
+## Gates a repository opts into
+
+Three gates are off until `.cosmos/config.json` turns them on. They name no product: the team, or a tool that manages
+the repository, writes the rules.
+
+```json
+{
+  "gates": {"mode": "enforce", "require": [{"path": "docs/qa/QA_PROTOCOL.md", "fix": "add the QA protocol"}]},
+  "policy": {
+    "block": [{"pattern": "(?i)\\b(psql|mysql)\\b|alembic upgrade", "reason": "no database clients from an agent"}],
+    "protected_branches": ["main", "release/*"],
+    "allow_when": {"env": ["LOOSE_LIMITS"], "file": [".git/loose-limits"]}
+  },
+  "lanes": [{"name": "api", "paths": ["apps/api/**"], "test": "pnpm test:api", "timeout": 120}]
+}
+```
+
+**Enforce mode** (`gates.mode`, `"warn"` by default). In `"enforce"`, each prompt is refused while the repository's
+checks fail: the Charter or the wrapper is missing, no cosmos hooks are installed, hooks are from an older cosmos, the
+ledger cannot be read, or a `gates.require` path is missing. The refusal names each problem with the exact command that
+fixes it. A session start cannot be refused, so it opens with the same list. If cosmos's own hook fails in this mode,
+the prompt is refused too: a broken cosmos is fixed, not silently skipped. `COSMOS_SKIP_CHECK=1` in Claude's environment
+lets a person work offline or while fixing it. `cosmos doctor` exits 1 when any of its checks fail.
+
+**Command policy** (`policy`). Every Bash command an agent runs is checked before it runs. A command matching a
+`block` pattern (a regular expression) is refused with its `reason`, and a `git push` that would update a
+`protected_branches` branch (a glob; a bare `git push` counts as the current branch) is refused with a pointer to a pull
+request. `allow_when` switches the policy off for a run while one of its environment variables is set or one of its
+files exists. A pattern that is not a valid regular expression is ignored.
+
+**Lane tests** (`lanes`). When a turn touched files under a lane's `paths`, the Stop Gate runs that lane's `test`
+command in the repository root, once per turn, with the lane's `timeout` (120 s by default; `gates.lane_timeout`
+changes it for every lane). A failure holds the turn with the last 25 lines of output. Exit 5 (no tests collected),
+exit 127 (command not found) and a timeout are logged in `.cosmos/state/hook.log` and never hold the turn: a missing
+tool is not a failing test.
 
 ## Security, on every turn
 

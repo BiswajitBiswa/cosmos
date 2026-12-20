@@ -55,6 +55,20 @@ The repository's cosmos is started with `python3`: an installed cosmos wins over
 If that install is older than the repository's copy the tools are the older ones; `cosmos doctor` lists every `cosmos`
 on PATH and the Python it belongs to.
 
+## Hooks in every session
+
+The plugin carries cosmos's hooks too (`plugin/hooks/hooks.json`, the same events, matchers and timeouts as the hooks
+`cosmos init` writes), so every Claude Code session on a machine with the plugin gets cosmos, not only repositories
+whose settings carry its hooks. `plugin/bin/cosmos-hook` finds the repository like the MCP server does and hands each
+event to that repository's own `.cosmos/cosmosw hook`, so the repository's version, rules and gates apply, and its exit
+code reaches Claude Code unchanged (the Gate's hold, a refused command, an enforced check). Where cosmos's hooks are
+already in a settings file the session reads (`~/.claude/settings.json`, the project's `.claude/settings.json` or
+`settings.local.json`), those run and the plugin's step aside, so no event is handled twice.
+
+Outside any repository with cosmos, `~/.config/cosmos/machine.json` decides: `{"outside_repo": "note"}` (the default)
+prints one line at session start, `"silent"` prints nothing, `"block"` refuses prompts with the fix
+(`COSMOS_SKIP_CHECK=1` to work anyway).
+
 ## Codex
 
 Codex reads the plugin's own manifest, `plugin/.codex-plugin/plugin.json` (Claude reads `plugin/.claude-plugin/`; the
@@ -80,7 +94,8 @@ field for plugins, commands or skills, and does not draw MCP server icons yet, s
 
 ## What it does not do
 
-- **No Gate and no pre-edit reminders in Cowork.** Both need hooks. The skill asks the agent to follow the same steps.
+- **No Gate and no pre-edit reminders in Cowork.** Cowork runs no hooks, the plugin's included. The skill asks the agent
+  to follow the same steps.
 - **No git from the sandbox.** Inside Cowork the repository is mounted under another path; cosmos never commits,
   pushes or repairs the ledger from there (it would prune the real worktree record). The machine that owns the
   repository does that.

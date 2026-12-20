@@ -3146,6 +3146,169 @@ class TestBriefingRules(unittest.TestCase):
             self.assertIn("Rule number 19", out); self.assertIn("Rule number 8", out); self.assertNotIn("Rule number 7 ", out)
             self.assertIn("and 8 older team rules", out)
 
+
+class TestGates(unittest.TestCase):
+    """Gates a repository opts into from .cosmos/config.json: enforce mode, a command policy and lane tests."""
+
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        os.environ["COSMOS_USER_SETTINGS"] = str(Path(self.home.name) / "settings.json")   # never the real user settings
+        for k in ("COSMOS_SKIP_CHECK", "COSMOS_VIA_PLUGIN", "COSMOS_PARENT_SESSION"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        os.environ.pop("COSMOS_USER_SETTINGS", None)
+        os.environ.pop("COSMOS_SKIP_CHECK", None)
+        self.home.cleanup()
+
+    def _config(self, r, **over):
+        data = json.loads(r.cfg.paths.config.read_text())
+        data.update(over)
+        r.cfg.paths.config.write_text(json.dumps(data))
+        r.cfg = load_config(r.root)
+
+    def _healthy(self, r):
+        from cosmos import charter
+        from cosmos.wrapper import write_wrapper
+        charter.ensure(r.cfg)
+        write_wrapper(r.cfg.paths.cosmos)
+        install_hooks(r.cfg.paths.claude_settings)
+
+    def _hook(self, r, event, capsys=None):
+        import contextlib, io
+        out, err = io.StringIO(), io.StringIO()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(r.root)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = handle(json.dumps({"cwd": str(r.root), "session_id": "g", **event}))
+        finally:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_enforce_refuses_prompts_while_checks_fail_and_says_how_to_fix(self):
+        with Repo() as r:
+            self._config(r, gates={"mode": "enforce"})
+            code, _, err = self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
+            self.assertEqual(code, 2)
+            self.assertIn("Fix: `python3 .cosmos/cosmosw", err)
+            self.assertIn("COSMOS_SKIP_CHECK=1", err)
+            code, out, _ = self._hook(r, {"hook_event_name": "SessionStart"})
+            self.assertEqual(code, 0, "a session start cannot be refused")
+            self.assertIn("enforces its checks", out)
+            os.environ["COSMOS_SKIP_CHECK"] = "1"
+            self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 0, "the offline escape")
+            del os.environ["COSMOS_SKIP_CHECK"]
+            self._healthy(r)
+            self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 0, "healthy: prompts pass")
+            self._config(r, gates={"mode": "warn"})
+            (r.cfg.paths.cosmos / "charter.md").unlink()
+            self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 0, "warn never refuses")
+
+    def test_enforce_fails_closed_when_cosmos_itself_breaks(self):
+        from unittest import mock
+        with Repo() as r:
+            self._healthy(r)
+            self._config(r, gates={"mode": "enforce"})
+            with mock.patch("cosmos.hooks.prompt_context", side_effect=RuntimeError("boom")):
+                code, _, err = self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
+                self.assertEqual(code, 2)
+                self.assertIn("RuntimeError: boom", err)
+                self._config(r, gates={"mode": "warn"})
+                self.assertEqual(self._hook(r, {"hook_event_name": "UserPromptSubmit", "prompt": "hi"})[0], 0)
+
+    def test_the_command_policy_refuses_with_its_reason(self):
+        from cosmos.gates import check_command, push_targets
+        with Repo() as r:
+            _git(r.root, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+            _git(r.root, "branch", "-M", "main")
+            self._config(r, policy={"block": [{"pattern": r"(?i)\bpsql\b|alembic upgrade", "reason": "no database clients here"},
+                                              {"pattern": "[", "reason": "a broken pattern is ignored"}],
+                                    "protected_branches": ["main", "release/*"], "allow_when": {"env": ["LOOSE_LIMITS"]}})
+            self.assertEqual(check_command(r.cfg, "PSQL -c 'select 1'"), "no database clients here")
+            self.assertIsNone(check_command(r.cfg, "pytest -q"))
+            self.assertEqual(push_targets(r.root, "git push origin HEAD:release/2.0 && git push -f origin feat:refs/heads/main"), ["release/2.0", "main"])
+            self.assertIn("protected branch `main`", check_command(r.cfg, "git push"), "a bare push goes to the current branch")
+            self.assertIsNone(check_command(r.cfg, "git push origin feat/x"))
+            os.environ["LOOSE_LIMITS"] = "1"
+            try:
+                self.assertIsNone(check_command(r.cfg, "psql"), "allow_when switches the policy off for a run")
+            finally:
+                del os.environ["LOOSE_LIMITS"]
+            code, out, _ = self._hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "alembic upgrade head"}})
+            decision = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual((code, decision["permissionDecision"]), (0, "deny"))
+            self.assertIn("no database clients here", decision["permissionDecisionReason"])
+
+    def test_the_gate_runs_the_tests_of_lanes_whose_files_changed(self):
+        from cosmos.gate import evaluate
+        from cosmos.gates import run_lane_tests
+        with Repo() as r:
+            self._config(r, lanes=[{"name": "api", "paths": ["apps/api/**"], "test": "echo one; echo two failed; exit 3"},
+                                   {"name": "web", "paths": ["apps/web/**"], "test": "exit 1"}])
+            (r.root / "apps" / "api").mkdir(parents=True)
+            (r.root / "apps" / "api" / "x.py").write_text("x = 1\n")
+            t = r.transcript("s.jsonl", [_user("fix it", sid="g"), _asst("done, see `apps/api/x.py:1`", files=[str(r.root / "apps/api/x.py")], sid="g")])
+            res = evaluate(r.cfg, {"transcript_path": str(t), "session_id": "g"})
+            text = " ".join(res["reasons"])
+            self.assertTrue(res["block"])
+            self.assertIn("The api lane's tests failed", text); self.assertIn("two failed", text)
+            self.assertNotIn("web lane", text, "a lane whose files did not change is not run")
+            self._config(r, lanes=[{"name": "a", "paths": ["a/**"], "test": "exit 5"}, {"name": "b", "paths": ["a/**"], "test": "no-such-tool-xyz"},
+                                   {"name": "c", "paths": ["a/**"], "test": "sleep 3", "timeout": 1}, {"name": "d", "paths": ["a/**"], "test": "true"}])
+            reasons, notes = run_lane_tests(r.cfg, ["a/b.py"])
+            self.assertEqual(reasons, [], "no tests, a missing tool and a timeout never hold the turn")
+            self.assertEqual([n.split(":")[0] for n in notes], ["lane a", "lane b", "lane c", "lane d"])
+            self.assertIn("passed", notes[3])
+
+    def test_older_hook_entries_gain_the_bash_matcher_and_the_longer_stop(self):
+        from cosmos.hooks import STOP_TIMEOUT
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "settings.json"
+            old = ": cosmos-hooks 3; python3 .cosmos/cosmosw hook"
+            p.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": old, "timeout": 10}]}],
+                                               "Stop": [{"hooks": [{"type": "command", "command": old, "timeout": 20}]}]}}))
+            self.assertTrue(install_hooks(p))
+            h = json.loads(p.read_text())["hooks"]
+            self.assertIn("Bash", h["PreToolUse"][0]["matcher"])
+            self.assertEqual(h["Stop"][0]["hooks"][0]["timeout"], STOP_TIMEOUT)
+
+    def test_the_plugin_hook_matches_the_settings_hooks_and_steps_aside_for_them(self):
+        from cosmos.hooks import hook_entries
+        plugin = ROOT / "plugin"
+        shipped = json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"]
+        ours = hook_entries("x")
+        self.assertEqual({k: [(e.get("matcher"), e["hooks"][0]["timeout"]) for e in v] for k, v in shipped.items()},
+                         {k: [(e.get("matcher"), e["hooks"][0]["timeout"]) for e in v] for k, v in ours.items()})
+        hook = plugin / "bin" / "cosmos-hook"
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as folder:
+            env = {**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": folder, "PYTHONPATH": str(ROOT)}
+            env.pop("COSMOS_SKIP_CHECK", None)
+            run = lambda ev: subprocess.run([sys.executable, str(hook)], input=json.dumps(ev), env=env, capture_output=True, text=True)
+            r = run({"hook_event_name": "SessionStart", "cwd": folder})
+            self.assertEqual(r.returncode, 0); self.assertIn("this folder has no cosmos", r.stdout)
+            (Path(home) / ".config" / "cosmos").mkdir(parents=True)
+            (Path(home) / ".config" / "cosmos" / "machine.json").write_text(json.dumps({"outside_repo": "block"}))
+            r = run({"hook_event_name": "UserPromptSubmit", "cwd": folder, "prompt": "hi"})
+            self.assertEqual(r.returncode, 2); self.assertIn("python3 -m cosmos init", r.stderr)
+            (Path(home) / ".claude").mkdir()
+            (Path(home) / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": "python3 .cosmos/cosmosw hook"}]}]}}))
+            self.assertEqual(run({"hook_event_name": "UserPromptSubmit", "cwd": folder, "prompt": "hi"}).returncode, 0,
+                             "settings already run cosmos: the plugin steps aside")
+
+    def test_the_plugin_hook_passes_a_repository_s_refusal_through(self):
+        from cosmos.wrapper import write_wrapper
+        hook = ROOT / "plugin" / "bin" / "cosmos-hook"
+        with Repo() as r, tempfile.TemporaryDirectory() as home:
+            write_wrapper(r.cfg.paths.cosmos)
+            self._config(r, gates={"mode": "enforce"})
+            env = {**os.environ, "HOME": home, "CLAUDE_PROJECT_DIR": str(r.root), "PYTHONPATH": str(ROOT), "COSMOS_USER_SETTINGS": str(Path(home) / "s.json")}
+            env.pop("COSMOS_SKIP_CHECK", None)
+            p = subprocess.run([sys.executable, str(hook)], input=json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": str(r.root), "prompt": "hi"}),
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertIn("the Charter is missing", p.stderr)
+            self.assertNotIn("no cosmos hooks are installed", p.stderr, "running through the plugin counts as installed")
+
 class TestTeamSources(unittest.TestCase):
     def test_git_history_becomes_journal_and_candidates(self):
         from cosmos.sources import ingest_git
