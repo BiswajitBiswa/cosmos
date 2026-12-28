@@ -192,7 +192,14 @@ AGENTS = {
     "copilot": {"label": "GitHub Copilot", "instructions": [".github/copilot-instructions.md", "AGENTS.md"], "hooks": False},
     "cline": {"label": "Cline / Roo", "instructions": [".clinerules", "AGENTS.md"], "hooks": False},
     "windsurf": {"label": "Windsurf", "instructions": [".windsurfrules", "AGENTS.md"], "hooks": False},
+    # OpenCode is connected only when asked (`cosmos connect opencode`): it adds opencode.json and a plugin file
+    "opencode": {"label": "OpenCode", "instructions": ["AGENTS.md"], "hooks": True, "default": False},
 }
+
+
+def default_agents() -> List[str]:
+    """The agents `cosmos init` and `cosmos connect` (all) wire up."""
+    return [a for a, v in AGENTS.items() if v.get("default", True)]
 
 
 def find_claude_sessions(root: Path) -> List[Tuple[Path, str]]:

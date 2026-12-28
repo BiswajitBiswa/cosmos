@@ -379,6 +379,8 @@ def auto_refresh(cfg: Config) -> bool:
     """When this machine runs a newer cosmos than the copy committed in .cosmos/vendor, refresh the vendored copy and
     the hook entries, so teammates and worktrees get the new behaviour on the next pull. Never touches a repo whose
     installed copy IS the vendored one."""
+    if os.environ.get("COSMOS_NO_BACKGROUND"):
+        return False                                   # a container or one-off run never rewrites the repository's copy
     try:
         here = Path(__file__).resolve().parent
         vend = cfg.paths.cosmos / "vendor" / "cosmos"
@@ -483,7 +485,7 @@ def _say(cfg: Config, name: str, out: str) -> None:
     """Hook output: the context for the model, and a one-line notice for the person (Claude Code shows a hook's
     systemMessage). Codex reads plain text, and `ui.notices: false` turns the line off."""
     import os
-    line = notice(name, out) if cfg.get("ui.notices", True) and os.environ.get("COSMOS_AGENT") != "codex" else ""
+    line = notice(name, out) if cfg.get("ui.notices", True) and os.environ.get("COSMOS_AGENT") not in ("codex", "opencode") else ""
     if not line:
         print(out)
         return
@@ -600,7 +602,7 @@ def handle(stdin_text: str) -> int:
         elif name == "PreToolUse":
             out = file_context(cfg, event)
             if out:
-                line = notice(name, out) if cfg.get("ui.notices", True) and os.environ.get("COSMOS_AGENT") != "codex" else ""
+                line = notice(name, out) if cfg.get("ui.notices", True) and os.environ.get("COSMOS_AGENT") not in ("codex", "opencode") else ""
                 print(json.dumps({**({"systemMessage": line} if line else {}),
                                   "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": out}}, ensure_ascii=False))
                 _log_inject(cfg, name, out)

@@ -85,7 +85,8 @@ def cmd_init(a) -> int:
     inv = build_atlas(cfg)
     from .adapters import AGENTS
     from .connect import connect as _connect
-    _connect(cfg, list(AGENTS))                       # every agent's instruction file + MCP config, not only Claude's
+    from .adapters import default_agents
+    _connect(cfg, default_agents())                   # every agent's instruction file + MCP config, not only Claude's
     render_all(cfg, Ledger(cfg.paths).load())
     # user-level hooks: any checkout or worktree of any cosmos repo on this machine is covered, whatever the branch has
     import os
@@ -275,7 +276,8 @@ def cmd_connect(a) -> int:
     unknown = [x for x in a.agents if x != "all" and x not in AGENTS]
     if unknown:
         print(col("✗", "r"), f"unknown agent(s): {', '.join(unknown)} — choose from all, {', '.join(AGENTS)}"); return 2
-    agents = list(AGENTS) if not a.agents or "all" in a.agents else a.agents
+    from .adapters import default_agents
+    agents = default_agents() if not a.agents or "all" in a.agents else a.agents
     # instruction files per agent
     extra = []
     for ag in agents:
@@ -1296,7 +1298,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sp.add_parser("hook", help="(internal) Claude Code hook entrypoint, reads event JSON on stdin"); s.set_defaults(fn=cmd_hook)
     s = sp.add_parser("capture", help="capture from session logs: Claude Code, Codex, Gemini/Antigravity"); s.add_argument("--transcript"); s.add_argument("--agent", default="all", choices=["all", "claude", "codex", "gemini"]); s.add_argument("-v", "--verbose", action="store_true"); s.add_argument("--rebuild-journal", action="store_true", help="re-read whole transcripts and write the journal for work done before cosmos was installed"); s.add_argument("--days", type=int, default=14, help="when reading whole transcripts, only turns from the last N days are read by the model (default 14)"); s.add_argument("--reread", action="store_true", help="start again from the beginning of every transcript (with --days, the model reads only recent turns)"); s.set_defaults(fn=cmd_capture)
     s = sp.add_parser("mcp", help="run the MCP server (stdio) — one point of contact for every agent"); s.add_argument("--root", help="the repository to serve, when the server is not started inside it (Claude Desktop / Cowork)"); s.set_defaults(fn=cmd_mcp)
-    s = sp.add_parser("connect", help="wire agents to cosmos: instruction files, MCP configs, slash commands"); s.add_argument("agents", nargs="*", metavar="agent", help="all (default) or any of: claude codex gemini cursor copilot cline windsurf"); s.add_argument("--write-user", action="store_true", help="also write ~/.codex/config.toml and the ~/.codex/prompts commands"); s.set_defaults(fn=cmd_connect)
+    s = sp.add_parser("connect", help="wire agents to cosmos: instruction files, MCP configs, slash commands"); s.add_argument("agents", nargs="*", metavar="agent", help="all (default) or any of: claude codex gemini cursor copilot cline windsurf opencode (opencode only by name)"); s.add_argument("--write-user", action="store_true", help="also write ~/.codex/config.toml and the ~/.codex/prompts commands"); s.set_defaults(fn=cmd_connect)
     s = sp.add_parser("eval", help="recall eval: does the right fact reach the agent? recall@k over the ledger"); s.add_argument("-k", type=int, default=5); s.add_argument("--show", type=int, default=10); s.set_defaults(fn=cmd_eval)
     s = sp.add_parser("sync", help="commit the team memory now (dreams and the watcher do this for you)"); s.add_argument("--push", action="store_true", help="ledger-branch mode only: push the cosmos branch"); s.add_argument("--inline", action="store_true", help="move the ledger from the cosmos branch into this branch"); s.add_argument("-m", "--message"); s.set_defaults(fn=cmd_sync)
     s = sp.add_parser("watch", help="follow every agent's sessions on this machine (all worktrees, subagents; hooks not required)"); s.add_argument("--interval", type=int, default=30); s.add_argument("--once", action="store_true"); s.add_argument("--agent", choices=["all", "claude", "codex", "gemini"], default="all"); s.add_argument("--daemon", action="store_true", help=argparse.SUPPRESS); s.add_argument("--idle", type=int, default=120, help=argparse.SUPPRESS); s.set_defaults(fn=cmd_watch)

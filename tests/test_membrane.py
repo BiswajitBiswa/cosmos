@@ -1,6 +1,7 @@
 """Run: python3 -m unittest discover -s tests -v"""
 import json
 import os
+import shutil
 import subprocess
 from datetime import date, datetime
 import sys
@@ -3333,6 +3334,107 @@ class TestGates(unittest.TestCase):
             self.assertEqual(p.returncode, 2, p.stderr)
             self.assertIn("the Charter is missing", p.stderr)
             self.assertNotIn("no cosmos hooks are installed", p.stderr, "running through the plugin counts as installed")
+
+
+class TestOpenCode(unittest.TestCase):
+    """OpenCode keeps sessions in a database; the cosmos plugin writes each one as a transcript cosmos reads and hands
+    every event to the repository's own cosmos, so briefing, policy, Gate and capture behave as under Claude Code."""
+
+    PLUGIN = ROOT / "cosmos" / "assets" / "opencode-plugin.js"
+
+    def test_connect_writes_the_plugin_and_the_mcp_server_and_init_leaves_opencode_out(self):
+        from cosmos.adapters import default_agents
+        from cosmos.connect import connect
+        self.assertNotIn("opencode", default_agents())
+        with Repo() as r:
+            (r.root / "opencode.json").write_text(json.dumps({"instructions": ["brief.md"], "mcp": {"servers": {"other": {"type": "remote", "url": "https://x.example"}}}}))
+            done = connect(r.cfg, ["opencode"])
+            self.assertIn(".opencode/plugins/cosmos.js", done)
+            self.assertEqual((r.root / ".opencode" / "plugins" / "cosmos.js").read_text(), self.PLUGIN.read_text())
+            data = json.loads((r.root / "opencode.json").read_text())
+            self.assertEqual(data["mcp"]["servers"]["cosmos"]["command"], ["python3", ".cosmos/cosmosw", "mcp"])
+            self.assertEqual((data["instructions"], sorted(data["mcp"]["servers"])), (["brief.md"], ["cosmos", "other"]), "the team's own config is kept")
+            self.assertNotIn(".opencode/plugins/cosmos.js", connect(r.cfg, ["opencode"]), "second run: nothing to rewrite")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_setup_registers_the_2_6_hooks_and_only_a_refusal_fails_a_call(self):
+        from cosmos import charter
+        from cosmos.wrapper import write_wrapper
+        with Repo() as r, tempfile.TemporaryDirectory() as home:
+            charter.ensure(r.cfg)
+            write_wrapper(r.cfg.paths.cosmos)
+            data = json.loads(r.cfg.paths.config.read_text())
+            data.update(policy={"block": [{"pattern": "psql", "reason": "no database clients here"}]})
+            r.cfg.paths.config.write_text(json.dumps(data))
+            script = Path(home) / "setup.mjs"
+            script.write_text(f"""
+import plugin from {json.dumps(self.PLUGIN.as_uri())};
+const hooks = {{}}, reg = (domain) => async (name, cb) => {{ hooks[domain + ":" + name] = cb; return {{ dispose: async () => {{}} }}; }};
+await plugin.setup({{ location: {{ directory: process.argv[2] }}, session: {{ hook: reg("session") }}, tool: {{ hook: reg("tool") }} }});
+const out = {{ id: plugin.id, hooks: Object.keys(hooks).sort() }};
+try {{ await hooks["tool:execute.before"]({{ sessionID: "s", tool: "bash", input: {{ command: "psql" }} }}); out.refused = false; }}
+catch (e) {{ out.refused = true; }}
+out.okCommand = await hooks["tool:execute.before"]({{ sessionID: "s", tool: "bash", input: {{ command: "ls" }} }}) === undefined;
+out.brokenEvent = await hooks["session:experimental.step"](null) === undefined;   // a plugin error never fails the session
+console.log(JSON.stringify(out));
+""")
+            env = {**os.environ, "PYTHONPATH": str(ROOT), "COSMOS_PYTHON": sys.executable, "COSMOS_NO_BACKGROUND": "1",
+                   "COSMOS_USER_SETTINGS": str(Path(home) / "settings.json"), "COSMOS_LLM_PROVIDER": "none"}
+            p = subprocess.run(["node", str(script), str(r.root)], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            out = json.loads(p.stdout.strip().splitlines()[-1])
+            self.assertEqual(out["id"], "cosmos")
+            self.assertEqual(out["hooks"], ["session:experimental.idle", "session:experimental.step", "session:prompt",
+                                            "tool:execute.after", "tool:execute.before"])
+            self.assertEqual((out["refused"], out["okCommand"], out["brokenEvent"]), (True, True, True))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_whole_opencode_session_through_the_plugin(self):
+        from cosmos import charter
+        from cosmos.wrapper import write_wrapper
+        with Repo() as r, tempfile.TemporaryDirectory() as home:
+            charter.ensure(r.cfg)
+            write_wrapper(r.cfg.paths.cosmos)
+            data = json.loads(r.cfg.paths.config.read_text())
+            data.update(policy={"block": [{"pattern": "psql", "reason": "no database clients here"}]},
+                        lanes=[{"name": "api", "paths": ["src/**"], "test": "echo lock test broke; exit 3"}])
+            r.cfg.paths.config.write_text(json.dumps(data))
+            script = Path(home) / "run.mjs"
+            script.write_text(f"""
+import {{ create }} from {json.dumps(self.PLUGIN.as_uri())};
+const repo = process.argv[2], c = create(), out = {{}};
+await c.prompt(repo, {{ sessionID: "s1", prompt: {{ parts: [{{ type: "text", text: "fix the redis lock" }}] }} }});
+const step = {{ sessionID: "s1", messages: [] }}; c.step(step);
+out.briefed = step.messages.length === 1 && /CHARTER/.test(step.messages[0].text);
+try {{ c.toolBefore(repo, {{ sessionID: "s1", tool: "bash", input: {{ command: "psql -c 'select 1'" }} }}); out.refused = false; }}
+catch (e) {{ out.refused = e.cosmosRefusal === true; out.reason = e.message; }}
+c.toolBefore(repo, {{ sessionID: "s1", tool: "edit", input: {{ filePath: "src/redis-lock.ts" }} }});
+c.toolAfter(repo, {{ sessionID: "s1", tool: "edit", status: "completed", input: {{ filePath: "src/redis-lock.ts", oldString: "a", newString: "b" }} }});
+c.toolAfter(repo, {{ sessionID: "s1", tool: "bash", status: "completed", input: {{ command: "npm test" }} }});
+c.said(repo, "s1", "Fixed, see `src/redis-lock.ts:1`.");
+let first = null, second = null;
+await c.idle(repo, {{ sessionID: "s1" }}, async (sid, text) => {{ first = text; }});
+await c.idle(repo, {{ sessionID: "s1" }}, async (sid, text) => {{ second = text; }});
+out.first = first; out.second = second;
+console.log(JSON.stringify(out));
+""")
+            env = {**os.environ, "PYTHONPATH": str(ROOT), "COSMOS_PYTHON": sys.executable, "COSMOS_NO_BACKGROUND": "1",
+                   "COSMOS_USER_SETTINGS": str(Path(home) / "settings.json"), "COSMOS_LLM_PROVIDER": "none"}
+            p = subprocess.run(["node", str(script), str(r.root)], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            out = json.loads(p.stdout.strip().splitlines()[-1])
+            self.assertTrue(out["briefed"], "the briefing reaches the first step")
+            self.assertTrue(out["refused"]); self.assertIn("no database clients here", out["reason"])
+            self.assertIn("The api lane's tests failed", out["first"]); self.assertIn("lock test broke", out["first"])
+            self.assertIsNone(out["second"], "the Gate holds a session once per prompt")
+            state = r.cfg.paths.cosmos / "state" / "opencode"
+            self.assertTrue(json.loads((state / "s1.gate.json").read_text())["held"] is False, "the second stop is recorded as let through")
+            turns = [json.loads(l) for l in (state / "s1.jsonl").read_text().splitlines()]
+            self.assertEqual([t["type"] for t in turns], ["user", "assistant", "assistant", "assistant"])
+            from cosmos.transcript import iter_turns
+            parsed, _ = iter_turns(state / "s1.jsonl", 0)
+            self.assertIn(str(r.root / "src" / "redis-lock.ts"), [f for t in parsed for f in t.files])
+            self.assertIn("npm test", [c for t in parsed for c in t.commands])
 
 class TestTeamSources(unittest.TestCase):
     def test_git_history_becomes_journal_and_candidates(self):

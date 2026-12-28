@@ -91,9 +91,38 @@ def connect(cfg: Config, agents: List[str]) -> List[str]:
     if "copilot" in agents:
         if _merge_json(root / ".vscode" / "mcp.json", "servers", "cosmos", {**entry, "type": "stdio"}):
             done.append(".vscode/mcp.json (Copilot)")
+    if "opencode" in agents:
+        done += connect_opencode(cfg)
     done += connect_idx(cfg)
     from .commands import write_commands
     write_commands(root, agents, cfg)                 # the catalogue and the repository's playbooks; reported by commands.status()
+    return done
+
+
+OPENCODE_PLUGIN = Path(__file__).resolve().parent / "assets" / "opencode-plugin.js"
+
+
+def connect_opencode(cfg: Config) -> List[str]:
+    """OpenCode: the cosmos plugin in .opencode/plugins/ (OpenCode loads the plugins there by itself), which hands each
+    session event to this repository's cosmos, and the cosmos MCP server in opencode.json (mcp.servers)."""
+    root, done = cfg.paths.root, []
+    dst = root / ".opencode" / "plugins" / "cosmos.js"
+    src = OPENCODE_PLUGIN.read_text()
+    if not dst.exists() or dst.read_text() != src:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(src)
+        done.append(".opencode/plugins/cosmos.js")
+    p = root / "opencode.json"
+    try:
+        data = json.loads(p.read_text() or "{}") if p.exists() else {}
+    except ValueError:
+        raise SystemExit(f"{p} is not valid JSON; fix it and re-run")
+    entry = {"type": "local", "command": ["python3", ".cosmos/cosmosw", "mcp"], "cwd": "."}
+    servers = data.setdefault("mcp", {}).setdefault("servers", {})
+    if servers.get("cosmos") != entry:
+        servers["cosmos"] = entry
+        p.write_text(json.dumps(data, indent=2) + "\n")
+        done.append("opencode.json (OpenCode MCP)")
     return done
 
 
