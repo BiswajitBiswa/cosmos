@@ -34,6 +34,23 @@ when the Gate held. `cosmos gate --transcript .cosmos/state/opencode/<session>.j
 An error inside the plugin is logged in `.cosmos/state/hook.log` and the session goes on; only cosmos's own refusals
 (enforce mode, the command policy) fail a prompt or a tool call.
 
+## Headless runs
+
+`opencode run --format json` prints one JSON object per line (`step_start`, `tool_use` with `part.tool` and
+`part.state`, `text`, `step_finish` with cost and tokens, each with `sessionID`). Save it, and cosmos reads it like a
+session:
+
+```bash
+opencode run --format json "…" > run.jsonl
+python3 .cosmos/cosmosw gate --opencode-stream run.jsonl --prompt "…"     # exit 2 and the checklist when the Gate holds
+python3 .cosmos/cosmosw capture --opencode-stream run.jsonl --prompt "…"  # the run into the journal and the ledger
+```
+
+The stream does not carry the prompt, so pass it with `--prompt` (the Gate reads the turn from it). When the plugin
+already recorded the session, both use its transcript and the stream adds nothing, so a run is never counted twice.
+The Gate's result is also written to `.cosmos/state/opencode/<session>.gate.json`. This path needs no plugin, so it
+works on any OpenCode build that prints the stream.
+
 ## Containers and one-off runs
 
 Set `COSMOS_NO_BACKGROUND=1` in the run's environment: cosmos then starts no watcher, no dream, no auto-commit, no

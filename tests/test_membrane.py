@@ -3356,6 +3356,43 @@ class TestOpenCode(unittest.TestCase):
             self.assertEqual((data["instructions"], sorted(data["mcp"]["servers"])), (["brief.md"], ["cosmos", "other"]), "the team's own config is kept")
             self.assertNotIn(".opencode/plugins/cosmos.js", connect(r.cfg, ["opencode"]), "second run: nothing to rewrite")
 
+    STREAM = ROOT / "tests" / "fixtures" / "opencode-run.jsonl"   # `opencode run --format json`, the shape a real 2.6.6 run printed
+
+    def test_a_run_s_json_stream_becomes_a_transcript_cosmos_reads(self):
+        from cosmos.opencode import entries_from_stream
+        from cosmos.transcript import iter_turns
+        with Repo() as r:
+            sid, entries = entries_from_stream(self.STREAM.read_text().splitlines(), r.root, prompt="fix the redis lock")
+            self.assertEqual(sid, "ses_d43f37c32ffeZt0B3vB4FnTo6A")
+            self.assertEqual([e["type"] for e in entries], ["user", "assistant", "assistant", "assistant"],
+                             "the prompt, the edit, the finished command and the reply; glob and a failed call are not changes")
+            tp = r.root / "t.jsonl"
+            tp.write_text("".join(json.dumps(e) + "\n" for e in entries))
+            turns, _ = iter_turns(tp, 0)
+            self.assertIn(str((r.root / "src" / "redis-lock.ts").resolve()), [f for t in turns for f in t.files])
+            self.assertEqual([c for t in turns for c in t.commands], ["npm test"])
+
+    def test_capture_and_the_gate_read_a_run_s_stream(self):
+        with Repo() as r:
+            data = json.loads(r.cfg.paths.config.read_text())
+            data["lanes"] = [{"name": "api", "paths": ["src/**"], "test": "echo lock test broke; exit 3"}]
+            r.cfg.paths.config.write_text(json.dumps(data))
+            env = {**os.environ, "PYTHONPATH": str(ROOT), "COSMOS_NO_BACKGROUND": "1", "COSMOS_LLM_PROVIDER": "none"}
+            run = lambda *a: subprocess.run([sys.executable, "-m", "cosmos", *a], cwd=r.root, env=env, capture_output=True, text=True)
+            g = run("gate", "--opencode-stream", str(self.STREAM), "--prompt", "fix the redis lock")
+            self.assertEqual(g.returncode, 2, g.stdout + g.stderr)
+            self.assertIn("The api lane's tests failed", g.stdout)
+            state = r.cfg.paths.cosmos / "state" / "opencode"
+            result = json.loads((state / "ses_d43f37c32ffeZt0B3vB4FnTo6A.gate.json").read_text())
+            self.assertTrue(result["held"]); self.assertIn("lock test broke", result["checklist"])
+            c = run("capture", "--opencode-stream", str(self.STREAM))
+            self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+            tp = state / "ses_d43f37c32ffeZt0B3vB4FnTo6A.jsonl"
+            before = tp.read_text()
+            from cosmos.opencode import transcript_from_stream
+            self.assertFalse(transcript_from_stream(r.root, self.STREAM)[2], "a session already recorded is never written twice")
+            self.assertEqual(tp.read_text(), before)
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_setup_registers_the_2_6_hooks_and_only_a_refusal_fails_a_call(self):
         from cosmos import charter

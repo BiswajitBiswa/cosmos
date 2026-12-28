@@ -163,7 +163,11 @@ def cmd_capture(a) -> int:
     from .hooks import capture
     cfg = load_config(); _require(cfg)
     jobs: List[tuple] = []
-    if a.transcript:
+    if getattr(a, "opencode_stream", None):
+        from .opencode import transcript_from_stream
+        sid, tp, _ = transcript_from_stream(cfg.paths.root, Path(a.opencode_stream), a.prompt or "")
+        jobs = [(tp, "claude", sid)]                   # the transcript is written in the format the Claude reader takes
+    elif a.transcript:
         jobs = [(Path(a.transcript), a.agent if a.agent != "all" else "claude", Path(a.transcript).stem)]
     else:
         agents = ["claude", "codex", "gemini"] if a.agent == "all" else [a.agent]
@@ -993,6 +997,14 @@ def cmd_gate(a) -> int:
     from .charter import gate_config
     from .gate import evaluate, message
     cfg = load_config(); _require(cfg)
+    if getattr(a, "opencode_stream", None):
+        from .opencode import transcript_from_stream, write_gate_result
+        sid, tp, _ = transcript_from_stream(cfg.paths.root, Path(a.opencode_stream), a.prompt or "")
+        res = evaluate(cfg, {"transcript_path": str(tp), "session_id": sid})
+        text = message(res) if res["block"] else ""
+        write_gate_result(tp, sid, res, text)
+        print(text if res["block"] else col("✓ gate lets this run through", "g"))
+        return 2 if res["block"] else 0
     if a.transcript:
         res = evaluate(cfg, {"transcript_path": a.transcript, "session_id": "manual"})
         print(message(res) if res["block"] else col("✓ gate would let this turn through", "g"))
@@ -1296,7 +1308,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sp.add_parser("init", help="set up .cosmos/, hooks, CLAUDE.md/AGENTS.md block, Obsidian vault"); s.add_argument("path", nargs="?"); s.add_argument("--command", help="hook command override"); s.add_argument("--no-vendor", action="store_true", help="don't vendor cosmos into .cosmos/vendor (teammates must pip install)"); s.add_argument("--no-user-hooks", action="store_true", help="do not touch ~/.claude/settings.json"); s.add_argument("--no-seed", action="store_true", help="do not read past sessions or start the first dream"); s.add_argument("--branch", action="store_true", help="keep the ledger on its own `cosmos` branch instead of in this branch"); s.add_argument("--no-branch", action="store_true", help=argparse.SUPPRESS); s.set_defaults(fn=cmd_init)
     s = sp.add_parser("status", help="quick status"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_status)
     s = sp.add_parser("hook", help="(internal) Claude Code hook entrypoint, reads event JSON on stdin"); s.set_defaults(fn=cmd_hook)
-    s = sp.add_parser("capture", help="capture from session logs: Claude Code, Codex, Gemini/Antigravity"); s.add_argument("--transcript"); s.add_argument("--agent", default="all", choices=["all", "claude", "codex", "gemini"]); s.add_argument("-v", "--verbose", action="store_true"); s.add_argument("--rebuild-journal", action="store_true", help="re-read whole transcripts and write the journal for work done before cosmos was installed"); s.add_argument("--days", type=int, default=14, help="when reading whole transcripts, only turns from the last N days are read by the model (default 14)"); s.add_argument("--reread", action="store_true", help="start again from the beginning of every transcript (with --days, the model reads only recent turns)"); s.set_defaults(fn=cmd_capture)
+    s = sp.add_parser("capture", help="capture from session logs: Claude Code, Codex, Gemini/Antigravity, an OpenCode run"); s.add_argument("--transcript"); s.add_argument("--opencode-stream", help="an `opencode run --format json` output"); s.add_argument("--prompt", help="the run's prompt (the stream does not carry it)"); s.add_argument("--agent", default="all", choices=["all", "claude", "codex", "gemini"]); s.add_argument("-v", "--verbose", action="store_true"); s.add_argument("--rebuild-journal", action="store_true", help="re-read whole transcripts and write the journal for work done before cosmos was installed"); s.add_argument("--days", type=int, default=14, help="when reading whole transcripts, only turns from the last N days are read by the model (default 14)"); s.add_argument("--reread", action="store_true", help="start again from the beginning of every transcript (with --days, the model reads only recent turns)"); s.set_defaults(fn=cmd_capture)
     s = sp.add_parser("mcp", help="run the MCP server (stdio) — one point of contact for every agent"); s.add_argument("--root", help="the repository to serve, when the server is not started inside it (Claude Desktop / Cowork)"); s.set_defaults(fn=cmd_mcp)
     s = sp.add_parser("connect", help="wire agents to cosmos: instruction files, MCP configs, slash commands"); s.add_argument("agents", nargs="*", metavar="agent", help="all (default) or any of: claude codex gemini cursor copilot cline windsurf opencode (opencode only by name)"); s.add_argument("--write-user", action="store_true", help="also write ~/.codex/config.toml and the ~/.codex/prompts commands"); s.set_defaults(fn=cmd_connect)
     s = sp.add_parser("eval", help="recall eval: does the right fact reach the agent? recall@k over the ledger"); s.add_argument("-k", type=int, default=5); s.add_argument("--show", type=int, default=10); s.set_defaults(fn=cmd_eval)
@@ -1331,7 +1343,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sp.add_parser("horizon", aliases=["intake"], help="map a feature before coding: lanes, collisions, flares, people"); s.add_argument("text", nargs="+"); s.add_argument("-f", "--file", action="append", help="folder or file it will touch (repeatable)"); s.add_argument("--attach", action="append", help="ad-hoc document to read as context (PRD, spec, notes)"); s.add_argument("--brief", help="text file with the brief"); s.add_argument("--json", action="store_true"); s.add_argument("--no-save", action="store_true"); s.set_defaults(fn=cmd_intake)
     s = sp.add_parser("export", help="an Excel workbook: flares, facts, rules, lanes, endpoints, playbooks"); s.add_argument("-o", "--out", help="file (default <repo>-cosmos.xlsx)"); s.add_argument("--only", help="comma-separated sheets, e.g. flares,rules"); s.set_defaults(fn=cmd_export)
     s = sp.add_parser("playbooks", help="the team's long-form prompts (QA protocol, runbooks) found in the repo, as commands for every agent: list | add <file|qa>"); s.add_argument("action", nargs="?", default="list", choices=["list", "add"]); s.add_argument("source", nargs="?"); s.add_argument("--name", help="command name for an added playbook"); s.set_defaults(fn=cmd_playbooks)
-    s = sp.add_parser("gate", help="show Gate rules, or dry-run it on a transcript"); s.add_argument("--transcript"); s.set_defaults(fn=cmd_gate)
+    s = sp.add_parser("gate", help="show Gate rules, or dry-run it on a transcript"); s.add_argument("--transcript"); s.add_argument("--opencode-stream", help="an `opencode run --format json` output: exits 2 with the checklist when the Gate holds"); s.add_argument("--prompt", help="the run's prompt (the stream does not carry it)"); s.set_defaults(fn=cmd_gate)
 
     au = sp.add_parser("flares", aliases=["audit"], help="QA / security findings (flares) as memory: import, track lifecycle, report, publish").add_subparsers(dest="audit_cmd", required=True)
     from .audit import FINDING_STATUSES as FST, SEVERITIES as SEVS
