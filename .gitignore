@@ -7,3 +7,6 @@ dist/
 .cosmos/ledger/.obsidian/workspace*.json
 .cosmos/vendor/
 validation/results.jsonl
+
+# cosmos keeps this repository's own session memory local: it is never published
+.cosmos/
